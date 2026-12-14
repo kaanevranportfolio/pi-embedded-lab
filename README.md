@@ -1,13 +1,16 @@
 # pi-embedded-lab
 
-Hands-on notes and code from building small Linux images for a Raspberry Pi 3 Model B, once with Yocto and once with Buildroot, and checking the hardware interfaces from userspace. Host: Ubuntu 24.04 for the image builds, upgraded to 26.04 later (the camera work was done on 26.04). The numbers below were measured on this setup; where something was not measured, it says so.
+Hands-on notes and code from building small Linux images for a Raspberry Pi 3 Model B, once with Yocto and once with Buildroot, and checking the hardware interfaces from userspace. Second board (December 2026): a **Raspberry Pi Zero W**, reached only over Bluetooth, with no cable network at all (see [Pi Zero W](#pi-zero-w-bluetooth-only-access)). Host: Ubuntu 24.04 for the image builds, upgraded to 26.04 later (the camera work was done on 26.04). The numbers below were measured on this setup; where something was not measured, it says so.
 
 ## What is here
 
 | Path | Contents |
 |---|---|
 | `yocto-lab/meta-lab/` | A small Yocto layer (scarthgap): `hello`, `gpioinfo-mini`, `undervolt-watch` (systemd service that logs the Pi under-voltage flag) and a class that installs an SSH public key |
-| `yocto-lab/local.conf.sample` | The `local.conf` lines this lab adds (systemd, I2C/SPI, hwmon, USB camera) |
+| `yocto-lab/local.conf.sample` | The `local.conf` lines this lab adds for the Pi 3 (systemd, I2C/SPI, hwmon, USB camera) |
+| `yocto-lab/local.conf.zerow.sample` | The same for the Pi Zero W (`raspberrypi0-wifi`): Bluetooth PAN, key-only SSH |
+| `yocto-lab/meta-lab/recipes-lab/bt-pan/` | Bluetooth network access point for the Zero W: bridge `pan0` with DHCP, NAP, pairing agent, time-limited pairing window |
+| `yocto-lab/meta-lab/recipes-lab/usb-gadget-net/` | USB gadget Ethernet on the Zero W's OTG port (written, not used in the first image) |
 | `buildroot-lab/` | Buildroot config fragment, firmware `config.txt`, rootfs overlay |
 | `piproj/` | CMake aarch64 cross-compile project: `hello`, `gpioinfo_mini`, `spi_loopback`, `belt_counter` (see the demo below) |
 | `piproj/tools/` | PC-side helpers: `belt_ui.py` (browser control page for `belt_counter`), `pi_cam_relay.py` (live MJPG from the Pi camera to a browser), `pi_monitor.sh` (temperature / under-voltage / load log) |
@@ -39,6 +42,29 @@ What the clip shows, and what it does not:
 - The large yellow box at the right edge in the first seconds is the shadowed part of the sheet. It was tracked as an "object" but never crossed the line, so it was not counted. It is a false detection that is visible in the clip.
 - It assumes even, shadow-free lighting, as on a belt station with controlled light. Shadows and glare can create false boxes or hide objects. A white object on white paper is invisible.
 - Not tested yet: repeatability over many runs, speed limits, the opposite direction with real objects, and several objects very close together.
+
+## Pi Zero W: Bluetooth-only access
+
+The same Yocto layer, built for a Pi Zero W, with Bluetooth as the only way in: the PC pairs with the Pi, NetworkManager opens a Bluetooth PAN link, the Pi hands out an address by DHCP and SSH runs over that link. A USB-serial adapter on the GPIO header was used to see the boot and to debug.
+
+| | Raspberry Pi 3 Model B | Raspberry Pi Zero W |
+|---|---|---|
+| CPU | 4 x Cortex-A53, 64-bit (aarch64) | 1 x ARM1176, ARMv6, 32-bit |
+| RAM | 1 GB | 512 MB |
+| Network | Ethernet + WiFi + Bluetooth | WiFi + Bluetooth only |
+| Yocto `MACHINE` | `raspberrypi3-64` | `raspberrypi0-wifi` |
+| How we reach it | SSH over wired Ethernet | SSH over Bluetooth PAN (10.44.0.1) |
+| Cross-compiling | Ubuntu's `aarch64-linux-gnu` gcc (CMake toolchain in `piproj/`) | Yocto SDK or a recipe; Ubuntu's armhf gcc builds ARMv7 code that can fail on ARMv6 |
+| First Yocto build | a few hours | 2 h 12 min, about 3300 of 5374 tasks (the rest reused from the Pi 3 cache), about 12 GB of disk |
+
+Measured on the Zero W: pairing, PAN link with a DHCP address on the PC, ping about 20-30 ms, SSH login with the key. Without the key, an empty password is refused (`Permission denied (publickey,password)`).
+
+Problems found on the way:
+- `core-image-minimal` did not contain the Bluetooth firmware: the machine's recommended firmware packages only come with `packagegroup-base`. The image now installs `bluez-firmware-rpidistro-bcm43430a1-hcd` explicitly.
+- The SSH key class wrote the key to `/home/root/.ssh`, but root's home in `/etc/passwd` is `/root`. **On the Pi 3 the key was therefore never used:** logins worked only because the development setting `debug-tweaks` allows an empty root password. The class now reads the home directory from the image; the Zero W image has no `debug-tweaks`, so SSH there is really key-only. The Pi 3 image has not been rebuilt with the fix yet.
+- The PC sometimes missed the pairing window after boot; opening it on the serial console worked. A longer window is planned.
+
+Just Works pairing (no PIN) during the window means anyone nearby could pair in that time; this is acceptable for a lab, not for a product.
 
 ## Build the Yocto image
 
@@ -87,7 +113,7 @@ The PC and the Pi are on the same wired network; the Pi gets its address by DHCP
 ## Safety habits used in this lab
 
 - Before writing an SD card: check the device with `lsblk`, then write, then compare with `cmp`. A returned prompt is not proof of a good write.
-- Public SSH key only, no passwords on the target.
+- Public SSH key only, no passwords on the target (verified on the Zero W image; the Pi 3 image still has `debug-tweaks`, see above).
 - Security settings are measured first and only loosened when really needed.
 
 ## License
