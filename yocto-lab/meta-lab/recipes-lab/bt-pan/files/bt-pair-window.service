@@ -1,0 +1,12 @@
+[Unit]
+Description=Time-limited Bluetooth pairing window after boot (LAB ONLY)
+Requires=bluetooth.service bt-agent.service
+After=bluetooth.service hciuart.service bt-agent.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/bt-pair-window
+ExecStart=/usr/libexec/bt-pair-window
+
+[Install]
+WantedBy=multi-user.target

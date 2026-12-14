@@ -1,0 +1,32 @@
+# ===== embedded-lab: Raspberry Pi Zero W (added 2026-12-14) =====
+MACHINE = "raspberrypi0-wifi"
+# Reuse the Pi 3 build's downloads and sstate (native tools are shared across machines).
+DL_DIR = "${TOPDIR}/../build/downloads"
+SSTATE_DIR = "${TOPDIR}/../build/sstate-cache"
+INIT_MANAGER = "systemd"
+INHERIT += "rm_work"
+INHERIT += "sshkey"
+
+# Serial console on the mini-UART (Bluetooth has the PL011); firmware pins the core clock.
+ENABLE_UART = "1"
+ENABLE_I2C = "1"
+ENABLE_SPI_BUS = "1"
+
+# USB gadget backup link: left OUT of the first attempt on purpose (Bluetooth only, user's choice).
+# To add it later, uncomment these two lines and add usb-gadget-net to IMAGE_INSTALL:
+#ENABLE_DWC2_PERIPHERAL = "1"
+#CMDLINE_RNDIS = "modules-load=dwc2,g_ether g_ether.host_addr=02:4c:41:42:00:01 g_ether.dev_addr=02:4c:41:42:00:02"
+
+# SSH key-only over the network; empty root password works only on the serial console
+# (no allow-empty-password, so dropbear runs without -B). Replaces debug-tweaks.
+EXTRA_IMAGE_FEATURES = "empty-root-password allow-root-login"
+IMAGE_FEATURES += "ssh-server-dropbear"
+
+KERNEL_MODULE_AUTOLOAD:rpi += "i2c-dev raspberrypi-hwmon"
+IMAGE_INSTALL:append = " i2c-tools libgpiod-tools kernel-module-raspberrypi-hwmon hello undervolt-watch"
+IMAGE_INSTALL:append = " bt-pan"
+# MACHINE_EXTRA_RRECOMMENDS (BT/WiFi firmware) only comes in via packagegroup-base, which
+# core-image-minimal does not install: add the Bluetooth patch firmware explicitly.
+IMAGE_INSTALL:append = " bluez-firmware-rpidistro-bcm43430a1-hcd"
+hostname:pn-base-files = "zerow"
+LAB_SSH_PUBKEY = "ssh-ed25519 AAAA...your-public-key... comment"

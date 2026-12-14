@@ -9,6 +9,7 @@
 /yocto-lab/*
 !/yocto-lab/meta-lab/
 !/yocto-lab/local.conf.sample
+!/yocto-lab/local.conf.zerow.sample
 
 !/buildroot-lab/
 /buildroot-lab/*

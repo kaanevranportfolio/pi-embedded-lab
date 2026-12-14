@@ -1,0 +1,13 @@
+[Unit]
+Description=Bluetooth PAN network access point on pan0
+Requires=bluetooth.service
+After=bluetooth.service hciuart.service systemd-networkd.service
+
+[Service]
+# bt-network keeps the NAP registration alive for as long as it runs.
+ExecStart=/usr/bin/bt-network -s nap pan0
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
