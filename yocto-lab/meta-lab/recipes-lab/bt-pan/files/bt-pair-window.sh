@@ -5,9 +5,9 @@
 # can reconnect later without the window. SSH stays key-only.
 #
 # Settings (via /etc/default/bt-pair-window):
-#   PAIR_WINDOW=180   seconds the window stays open; 0 = do not open at all
+#   PAIR_WINDOW=600   seconds the window stays open; 0 = do not open at all
 
-PAIR_WINDOW="${PAIR_WINDOW:-180}"
+PAIR_WINDOW="${PAIR_WINDOW:-600}"
 
 if [ "$PAIR_WINDOW" -le 0 ]; then
     echo "bt-pair-window: disabled (PAIR_WINDOW=$PAIR_WINDOW)"
@@ -31,6 +31,11 @@ echo "bt-pair-window: OPEN for ${PAIR_WINDOW}s as '$(hostname)'"
 
 end=$(( $(date +%s) + PAIR_WINDOW ))
 while [ "$(date +%s)" -lt "$end" ]; do
+    # bluetoothd's own DiscoverableTimeout (180 s) or a failed pairing attempt can
+    # switch discoverable off early: re-assert it while the window is open.
+    if ! bluetoothctl show | grep -q "Discoverable: yes"; then
+        bluetoothctl discoverable on >/dev/null
+    fi
     for mac in $(bluetoothctl devices Paired | awk '{print $2}'); do
         if ! bluetoothctl info "$mac" | grep -q "Trusted: yes"; then
             bluetoothctl trust "$mac" >/dev/null && echo "bt-pair-window: paired and trusted $mac"

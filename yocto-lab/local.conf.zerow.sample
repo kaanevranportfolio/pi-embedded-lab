@@ -30,3 +30,19 @@ IMAGE_INSTALL:append = " bt-pan"
 IMAGE_INSTALL:append = " bluez-firmware-rpidistro-bcm43430a1-hcd"
 hostname:pn-base-files = "zerow"
 LAB_SSH_PUBKEY = "ssh-ed25519 AAAA...your-public-key... comment"
+
+# ===== WiFi access point (added 2026-12-14) =====
+INHERIT += "wifiap"
+IMAGE_INSTALL:append = " wifi-ap linux-firmware-rpidistro-bcm43430"
+LAB_WIFI_SSID = "zerow-lab"
+LAB_WIFI_COUNTRY = "TR"
+# The WiFi firmware needs this license flag; read meta-raspberrypi/docs/ipcompliance.md first:
+#LICENSE_FLAGS_ACCEPTED += "synaptics-killswitch"
+# Your own passphrase (8-63 characters), never commit it:
+#LAB_WIFI_PSK = ""
+
+# ===== Read-only root + /data, OLED (added 2026-12-14) =====
+IMAGE_FEATURES += "read-only-rootfs"
+WKS_FILE = "zerow-ro-3part.wks"
+CMDLINE_ROOTFS = "root=/dev/mmcblk0p2 rootfstype=ext4 rootwait ro"
+IMAGE_INSTALL:append = " ro-state oled-status"

@@ -10,6 +10,9 @@ Hands-on notes and code from building small Linux images for a Raspberry Pi 3 Mo
 | `yocto-lab/local.conf.sample` | The `local.conf` lines this lab adds for the Pi 3 (systemd, I2C/SPI, hwmon, USB camera) |
 | `yocto-lab/local.conf.zerow.sample` | The same for the Pi Zero W (`raspberrypi0-wifi`): Bluetooth PAN, key-only SSH |
 | `yocto-lab/meta-lab/recipes-lab/bt-pan/` | Bluetooth network access point for the Zero W: bridge `pan0` with DHCP, NAP, pairing agent, time-limited pairing window |
+| `yocto-lab/meta-lab/recipes-lab/wifi-ap/`, `classes/wifiap.bbclass` | WiFi access point on the Zero W (hostapd, WPA2, DHCP); the passphrase comes from your own `local.conf` |
+| `yocto-lab/meta-lab/wic/zerow-ro-3part.wks`, `recipes-lab/ro-state/` | Read-only root with a writable `/data` partition; journal in RAM; SSH host key and Bluetooth state kept on `/data` |
+| `yocto-lab/meta-lab/recipes-lab/oled-status/` | Status display on an SH1106 128x64 I2C OLED, plain C |
 | `yocto-lab/meta-lab/recipes-lab/usb-gadget-net/` | USB gadget Ethernet on the Zero W's OTG port (written, not used in the first image) |
 | `buildroot-lab/` | Buildroot config fragment, firmware `config.txt`, rootfs overlay |
 | `piproj/` | CMake aarch64 cross-compile project: `hello`, `gpioinfo_mini`, `spi_loopback`, `belt_counter` (see the demo below) |
@@ -56,6 +59,8 @@ The same Yocto layer, built for a Pi Zero W, with Bluetooth as the only way in: 
 | How we reach it | SSH over wired Ethernet | SSH over Bluetooth PAN (10.44.0.1) |
 | Cross-compiling | Ubuntu's `aarch64-linux-gnu` gcc (CMake toolchain in `piproj/`) | Yocto SDK or a recipe; Ubuntu's armhf gcc builds ARMv7 code that can fail on ARMv6 |
 | First Yocto build | a few hours | 2 h 12 min, about 3300 of 5374 tasks (the rest reused from the Pi 3 cache), about 12 GB of disk |
+
+Later the same day the Zero W also got its own **WiFi access point** (ping about 8 ms, against 20-40 ms over Bluetooth), a **read-only root filesystem** (idle writes to the SD card went from about 276 KB per hour to zero after the first minutes) and an **SH1106 OLED** status display. Numbers: [verified results](docs/results.md).
 
 Measured on the Zero W: pairing, PAN link with a DHCP address on the PC, ping about 20-30 ms, SSH login with the key. Without the key, an empty password is refused (`Permission denied (publickey,password)`).
 

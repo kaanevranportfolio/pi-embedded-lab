@@ -1,0 +1,11 @@
+[Unit]
+Description=System status on the SH1106 OLED (I2C)
+After=systemd-networkd.service
+
+[Service]
+ExecStart=/usr/bin/oled_status -b /dev/i2c-1 -a 0x3c -i 2
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

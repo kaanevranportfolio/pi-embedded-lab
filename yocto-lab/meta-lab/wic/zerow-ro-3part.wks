@@ -1,0 +1,11 @@
+# Raspberry Pi SD card with a read-only root and a small writable data partition.
+# boot: firmware + kernel (29.7 MB used on the Zero W image), mounted read-only.
+# root: read-only (IMAGE_FEATURES read-only-rootfs).
+# data: persistent state (SSH host key, Bluetooth bonds, application data).
+# lazy_itable_init=0: zero the inode tables at build time, otherwise ext4lazyinit keeps
+# writing to the card for a long time after the first boot (seen: ~18 KB/min with no file changes).
+# wic writes the /boot and /data lines into /etc/fstab from the mount points below.
+part /boot --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label boot --active --align 4096 --size 100 --fsoptions "ro,noatime"
+part / --source rootfs --ondisk mmcblk0 --fstype=ext4 --label root --align 4096
+part /data --ondisk mmcblk0 --fstype=ext4 --label data --align 4096 --fixed-size 256M --mkfs-extraopts "-E lazy_itable_init=0,lazy_journal_init=0" --fsoptions "noatime,commit=60,errors=remount-ro"
+bootloader --ptable msdos

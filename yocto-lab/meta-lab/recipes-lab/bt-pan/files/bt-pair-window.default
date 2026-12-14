@@ -1,2 +1,2 @@
 # Seconds the pairing window stays open after boot. 0 = never open (already paired).
-PAIR_WINDOW=180
+PAIR_WINDOW=600

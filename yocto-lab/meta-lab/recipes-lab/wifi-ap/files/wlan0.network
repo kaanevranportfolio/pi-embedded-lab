@@ -1,0 +1,14 @@
+# The Zero W is 10.66.0.1 on its own WiFi network and hands out addresses to clients.
+[Match]
+Name=wlan0
+
+[Network]
+Address=10.66.0.1/24
+DHCPServer=yes
+ConfigureWithoutCarrier=yes
+
+[DHCPServer]
+PoolOffset=10
+PoolSize=20
+EmitDNS=no
+EmitRouter=no
