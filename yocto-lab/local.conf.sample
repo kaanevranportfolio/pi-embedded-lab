@@ -8,6 +8,9 @@ KERNEL_MODULE_AUTOLOAD:rpi += "i2c-dev spi-bcm2835 spidev raspberrypi-hwmon uvcv
 # systemd instead of SysVinit
 INIT_MANAGER = "systemd"
 
+# SSH key-only over the network; empty root password works only on the serial console
+# (no allow-empty-password, so dropbear runs without -B). Replaces debug-tweaks.
+EXTRA_IMAGE_FEATURES = "empty-root-password allow-root-login"
 IMAGE_FEATURES += "ssh-server-dropbear"
 IMAGE_INSTALL:append = " i2c-tools libgpiod-tools kernel-module-spi-bcm2835 kernel-module-spidev kernel-module-raspberrypi-hwmon hello gpioinfo-mini undervolt-watch"
 # USB (UVC) camera, tested with a Logitech C270

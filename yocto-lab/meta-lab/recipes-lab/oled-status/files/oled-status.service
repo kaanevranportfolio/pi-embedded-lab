@@ -3,7 +3,7 @@ Description=System status on the SH1106 OLED (I2C)
 After=systemd-networkd.service
 
 [Service]
-ExecStart=/usr/bin/oled_status -b /dev/i2c-1 -a 0x3c -i 2
+ExecStart=/usr/bin/oled_status -b /dev/i2c-1 -a 0x3c -i 1
 Restart=on-failure
 RestartSec=10
 

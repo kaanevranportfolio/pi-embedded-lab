@@ -9,6 +9,14 @@
 
 PAIR_WINDOW="${PAIR_WINDOW:-600}"
 
+# Seconds since boot (monotonic). Wall-clock time is useless here: the Pi has no
+# RTC and NTP steps the clock by months to years shortly after boot, which used to
+# close the window at that moment.
+uptime_s() {
+    read -r up _ < /proc/uptime
+    echo "${up%.*}"
+}
+
 if [ "$PAIR_WINDOW" -le 0 ]; then
     echo "bt-pair-window: disabled (PAIR_WINDOW=$PAIR_WINDOW)"
     exit 0
@@ -29,8 +37,8 @@ bluetoothctl pairable on
 bluetoothctl discoverable on
 echo "bt-pair-window: OPEN for ${PAIR_WINDOW}s as '$(hostname)'"
 
-end=$(( $(date +%s) + PAIR_WINDOW ))
-while [ "$(date +%s)" -lt "$end" ]; do
+end=$(( $(uptime_s) + PAIR_WINDOW ))
+while [ "$(uptime_s)" -lt "$end" ]; do
     # bluetoothd's own DiscoverableTimeout (180 s) or a failed pairing attempt can
     # switch discoverable off early: re-assert it while the window is open.
     if ! bluetoothctl show | grep -q "Discoverable: yes"; then

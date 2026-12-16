@@ -3,10 +3,14 @@
  * No driver, no library: raw SH1106 commands through /dev/i2c-N.
  * Reads only from RAM (/proc, /sys, getifaddrs), so it never writes the SD card.
  *
- * Usage: oled_status [-b /dev/i2c-1] [-a 0x3c] [-i seconds] [-1] [-n]
+ * Line 0 is a fixed header (hostname, time); below it a longer list scrolls up pixel by pixel,
+ * pausing whenever a text row is aligned.
+ *
+ * Usage: oled_status [-b /dev/i2c-1] [-a 0x3c] [-i data_s] [-p pause_ms] [-s step_ms] [-1] [-n]
  *   -1  draw once and exit      -n  no I2C: print the frame as ASCII art (test on a PC)
  */
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -19,6 +23,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/statvfs.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -104,15 +109,52 @@ static int sh1106_flush(void)
     return 0;
 }
 
-static void draw_text(int line, const char *s)
+/* Virtual screen: line 0 of the panel is a fixed header, the other 7 text rows (56 px)
+ * are a window that scrolls pixel by pixel over a longer list of lines (vl). */
+#define MAXL 24
+#define WIN_Y 8              /* first scrolling pixel row on the panel */
+#define WIN_H (H - WIN_Y)    /* 56 px = 7 text rows */
+static uint8_t vl[MAXL][W];  /* one 8 px text row per entry, same layout as a page */
+static int nl;               /* lines used in vl */
+
+static void text_row(uint8_t *row, const char *s)
 {
-    if (line < 0 || line >= PAGES) return;
-    memset(fb[line], 0, W);
+    memset(row, 0, W);
     for (int x = 0; *s && x + 5 <= W; s++, x += 6) {
         unsigned char c = (unsigned char)*s;
         if (c < 0x20 || c > 0x7E) c = '?';
-        memcpy(&fb[line][x], font5x7[c - 0x20], 5);
+        memcpy(&row[x], font5x7[c - 0x20], 5);
     }
+}
+
+static void add_line(const char *s)
+{
+    if (nl < MAXL) text_row(vl[nl++], s);
+}
+
+/* Height of the loop: all lines plus one empty row as a gap before the list repeats. */
+static int loop_h(void) { return nl > WIN_H / 8 ? (nl + 1) * 8 : nl * 8; }
+
+static int vbit(int y, int x)
+{
+    int l = y / 8;
+    return l < nl ? (vl[l][x] >> (y % 8)) & 1 : 0;
+}
+
+/* Copy the window starting at virtual pixel row off into panel pages 1..7. */
+static void compose(int off)
+{
+    int T = loop_h();
+    for (int p = WIN_Y / 8; p < PAGES; p++)
+        for (int x = 0; x < W; x++) {
+            uint8_t v = 0;
+            for (int b = 0; b < 8; b++) {
+                int y = p * 8 + b - WIN_Y + off;
+                if (T) y %= T;
+                if (vbit(y, x)) v |= (uint8_t)(1 << b);
+            }
+            fb[p][x] = v;
+        }
 }
 
 static void print_ascii(void)
@@ -136,6 +178,41 @@ static void if_addr(const char *ifname, char *out, size_t n)
     freeifaddrs(ifa);
 }
 
+/* WiFi clients: complete ARP entries (flags 0x2) on the interface. Appears as soon as the
+ * client gets DHCP; disappears only when the kernel expires the entry (a few minutes). */
+static int arp_clients(const char *ifname, char *first, size_t fn)
+{
+    FILE *f = fopen("/proc/net/arp", "r");
+    char l[256], ip[64], hw[64], mask[64], dev[64];
+    unsigned type, flags;
+    int n = 0;
+    if (!f) return -1;
+    if (!fgets(l, sizeof l, f)) { fclose(f); return -1; } /* header */
+    while (fgets(l, sizeof l, f))
+        if (sscanf(l, "%63s 0x%x 0x%x %63s %63s %63s", ip, &type, &flags, hw, mask, dev) == 6 &&
+            (flags & 0x2) && !strcmp(dev, ifname)) {
+            if (!n && first) snprintf(first, fn, "%s", ip);
+            n++;
+        }
+    fclose(f);
+    return n;
+}
+
+/* Bluetooth PAN clients: bnepN ports attached to the bridge (exact, changes instantly). */
+static int bridge_ports(const char *br)
+{
+    char path[128];
+    struct dirent *e;
+    int n = 0;
+    snprintf(path, sizeof path, "/sys/class/net/%s/brif", br);
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    while ((e = readdir(d)))
+        if (e->d_name[0] != '.') n++;
+    closedir(d);
+    return n;
+}
+
 static long read_long(const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -144,34 +221,87 @@ static long read_long(const char *path)
     return v;
 }
 
+/* Sectors written to partition N of the card since boot (field 7), -1 if unknown. */
+static long sd_written_kb(int part)
+{
+    char path[64], buf[256];
+    unsigned long v[7];
+    snprintf(path, sizeof path, "/sys/block/mmcblk0/mmcblk0p%d/stat", part);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    int ok = fgets(buf, sizeof buf, f) &&
+             sscanf(buf, "%lu %lu %lu %lu %lu %lu %lu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7;
+    fclose(f);
+    return ok ? (long)(v[6] / 2) : -1; /* 512 B sectors -> KB */
+}
+
+/* Undervoltage flag of the rpi_volt hwmon: 1 = low now, 0 = ok, -1 = no sensor. */
+static int undervolt(void)
+{
+    char path[96], name[32];
+    for (int i = 0; i < 8; i++) {
+        snprintf(path, sizeof path, "/sys/class/hwmon/hwmon%d/name", i);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        int is = fgets(name, sizeof name, f) && !strncmp(name, "rpi_volt", 8);
+        fclose(f);
+        if (is) {
+            snprintf(path, sizeof path, "/sys/class/hwmon/hwmon%d/in0_lcrit_alarm", i);
+            return (int)read_long(path);
+        }
+    }
+    return -1;
+}
+
+/* Header (fixed) into fb[0], the scrolling list into vl. Reads only RAM. */
 static void render(void)
 {
-    char host[64] = "?", a[64], line[64]; /* draw_text clips to 21 characters */
+    char host[64] = "?", a[64], pc[64], line[64]; /* rows clip to 21 characters */
     double up = 0, l1 = 0;
     FILE *f;
     struct statvfs root, data;
+    struct utsname u;
+    time_t now = time(NULL);
+    int c;
 
     gethostname(host, sizeof host);
-    snprintf(line, sizeof line, "%.21s", host);
-    draw_text(0, line);
+    strftime(a, sizeof a, "%H:%M:%S", gmtime(&now));
+    snprintf(line, sizeof line, "%-12.12s %.8s", host, a);
+    text_row(fb[0], line);
+    for (int x = 0; x < W; x += 2) fb[0][x] |= 0x80; /* dotted rule under the header */
 
+    nl = 0;
     if_addr("wlan0", a, sizeof a);
-    snprintf(line, sizeof line, "WiFi %.16s", a);
-    draw_text(1, line);
+    pc[0] = 0;
+    c = arp_clients("wlan0", pc, sizeof pc);
+    snprintf(line, sizeof line, "WiFi %.15s PC:%d", a, c < 0 ? 0 : c);
+    add_line(line);
+    if (c > 0) { snprintf(line, sizeof line, " > %.18s", pc); add_line(line); }
     if_addr("pan0", a, sizeof a);
-    snprintf(line, sizeof line, "BT   %.16s", a);
-    draw_text(2, line);
+    c = bridge_ports("pan0");
+    snprintf(line, sizeof line, "BT   %.15s PC:%d", a, c < 0 ? 0 : c);
+    add_line(line);
+    pc[0] = 0;
+    if (c > 0 && arp_clients("pan0", pc, sizeof pc) > 0) {
+        snprintf(line, sizeof line, " > %.18s", pc);
+        add_line(line);
+    }
 
     if ((f = fopen("/proc/uptime", "r"))) { if (fscanf(f, "%lf", &up) != 1) up = 0; fclose(f); }
     long s = (long)up;
-    snprintf(line, sizeof line, "up %ldd %02ldh %02ldm", s / 86400, s / 3600 % 24, s / 60 % 60);
-    draw_text(3, line);
+    snprintf(line, sizeof line, "up %ldd %02ldh %02ldm %02lds", s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
+    add_line(line);
 
     long t = read_long("/sys/class/thermal/thermal_zone0/temp");
     if ((f = fopen("/proc/loadavg", "r"))) { if (fscanf(f, "%lf", &l1) != 1) l1 = 0; fclose(f); }
-    if (t >= 0) snprintf(line, sizeof line, "%ld.%ldC  load %.2f", t / 1000, t % 1000 / 100, l1);
+    if (t >= 0) snprintf(line, sizeof line, "CPU %ld.%ldC load %.2f", t / 1000, t % 1000 / 100, l1);
     else snprintf(line, sizeof line, "load %.2f", l1);
-    draw_text(4, line);
+    add_line(line);
+    long mhz = read_long("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
+    if (mhz > 0) { snprintf(line, sizeof line, "CPU %ld MHz", mhz / 1000); add_line(line); }
+
+    int uv = undervolt();
+    if (uv >= 0) add_line(uv ? "Power: UNDERVOLT!" : "Power: OK");
 
     if ((f = fopen("/proc/meminfo", "r"))) {
         long total = 0, avail = 0; char k[32]; long v;
@@ -181,59 +311,102 @@ static void render(void)
         }
         fclose(f);
         snprintf(line, sizeof line, "RAM %ld/%ld MB", (total - avail) / 1024, total / 1024);
-        draw_text(5, line);
+        add_line(line);
     }
 
     const char *rs = statvfs("/", &root) ? "?" : (root.f_flag & ST_RDONLY) ? "ro" : "RW";
-    if (!statvfs("/data", &data) && data.f_blocks)
-        snprintf(line, sizeof line, "root %s  data %lu%%", rs,
-                 (unsigned long)(100 - data.f_bavail * 100 / data.f_blocks));
-    else
-        snprintf(line, sizeof line, "root %s", rs);
-    draw_text(6, line);
+    snprintf(line, sizeof line, "root %s", rs);
+    add_line(line);
+    if (!statvfs("/data", &data) && data.f_blocks) {
+        snprintf(line, sizeof line, "data %lu%% of %lu MB",
+                 (unsigned long)(100 - data.f_bavail * 100 / data.f_blocks),
+                 (unsigned long)(data.f_blocks * data.f_frsize >> 20));
+        add_line(line);
+    }
 
-    time_t now = time(NULL);
-    strftime(line, sizeof line, "%H:%M:%S UTC", gmtime(&now));
-    draw_text(7, line);
+    long w1 = sd_written_kb(1), w2 = sd_written_kb(2), w3 = sd_written_kb(3);
+    if (w1 >= 0 && w2 >= 0) {
+        snprintf(line, sizeof line, "SD wr boot %ld root %ld", w1, w2);
+        add_line(line);
+        if (w3 >= 0) { snprintf(line, sizeof line, "SD wr data %ld KB", w3); add_line(line); }
+    }
+
+    if (!uname(&u)) {
+        snprintf(line, sizeof line, "%.6s %.14s", u.machine, u.release);
+        add_line(line);
+    }
+    strftime(line, sizeof line, "%Y-%m-%d UTC", gmtime(&now));
+    add_line(line);
 }
 
 static void on_signal(int sig) { (void)sig; stop = 1; }
 
+static long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000;
+}
+
 int main(int argc, char **argv)
 {
     const char *bus = "/dev/i2c-1";
-    int addr = 0x3C, interval = 2, once = 0, dry = 0, opt;
+    int addr = 0x3C, interval = 1, once = 0, dry = 0, pause_ms = 1500, step_ms = 60, opt;
 
-    while ((opt = getopt(argc, argv, "b:a:i:1n")) != -1) {
+    while ((opt = getopt(argc, argv, "b:a:i:p:s:1n")) != -1) {
         switch (opt) {
         case 'b': bus = optarg; break;
         case 'a': addr = (int)strtol(optarg, NULL, 0); break;
-        case 'i': interval = atoi(optarg) > 0 ? atoi(optarg) : 2; break;
+        case 'i': interval = atoi(optarg) > 0 ? atoi(optarg) : 1; break;
+        case 'p': pause_ms = atoi(optarg) >= 0 ? atoi(optarg) : 1500; break;
+        case 's': step_ms = atoi(optarg) > 0 ? atoi(optarg) : 60; break;
         case '1': once = 1; break;
         case 'n': dry = 1; once = 1; break;
         default:
-            fprintf(stderr, "usage: %s [-b /dev/i2c-1] [-a 0x3c] [-i seconds] [-1] [-n]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-b /dev/i2c-1] [-a 0x3c] [-i data_s] [-p pause_ms] [-s step_ms] [-1] [-n]\n", argv[0]);
             return 2;
         }
     }
 
-    if (dry) { render(); print_ascii(); return 0; }
+    if (dry) {
+        render();
+        compose(0);
+        print_ascii();
+        printf("\n%d lines in the scroll list:\n", nl);
+        for (int l = 0; l < nl; l++) {
+            for (int y = 0; y < 8; y++) {
+                for (int x = 0; x < W; x++) putchar(vl[l][x] & (1 << y) ? '#' : '.');
+                putchar('\n');
+            }
+        }
+        return 0;
+    }
 
     if ((i2c_fd = open(bus, O_RDWR)) < 0) { fprintf(stderr, "oled_status: open %s: %s\n", bus, strerror(errno)); return 1; }
     if (ioctl(i2c_fd, I2C_SLAVE, addr) < 0) { fprintf(stderr, "oled_status: address 0x%02x: %s\n", addr, strerror(errno)); return 1; }
     if (sh1106_init()) { fprintf(stderr, "oled_status: no answer from SH1106 at 0x%02x on %s\n", addr, bus); return 1; }
-    printf("oled_status: SH1106 at 0x%02x on %s, refresh %d s\n", addr, bus, interval);
+    printf("oled_status: SH1106 at 0x%02x on %s, data every %d s, scroll step %d ms, pause %d ms\n",
+           addr, bus, interval, step_ms, pause_ms);
     fflush(stdout);
 
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
+    int off = 0;
+    long next_data = 0;
     do {
-        render();
+        long t = now_ms();
+        if (t >= next_data) { render(); next_data = t + interval * 1000L; }
+        compose(off);
         if (sh1106_flush()) { fprintf(stderr, "oled_status: I2C write failed\n"); return 1; }
-        if (!once) sleep((unsigned)interval);
-    } while (!once && !stop);
+        if (once) break;
+        int T = loop_h();
+        if (nl <= WIN_H / 8 || T == 0) { off = 0; usleep(250000); continue; } /* fits: no scroll */
+        /* stop briefly whenever a text row is aligned with the top of the window */
+        usleep((useconds_t)((off % 8 == 0 ? pause_ms : step_ms) * 1000));
+        off = (off + 1) % T;
+    } while (!stop);
 
-    if (!once) { static const uint8_t off[] = {0xAE}; cmds(off, 1); } /* blank the panel on stop */
+    if (!once) { static const uint8_t off_cmd[] = {0xAE}; cmds(off_cmd, 1); } /* blank the panel on stop */
     close(i2c_fd);
     return 0;
 }
